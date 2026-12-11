@@ -25,7 +25,6 @@
   .upload p{margin:0 0 12px;color:var(--muted)}
   .upload input{max-width:100%}
   .icon{display:grid;place-items:center;width:40px;height:40px;border-radius:10px;background:#e3f3ec;color:var(--green);font-weight:700}
-  .blue .icon{background:#e8f0fc;color:#1f5fae}
   .total{display:block;margin-top:10px;color:var(--green)}
   .controls{align-items:flex-end}
   label{display:grid;gap:4px;color:var(--muted);font-size:12px}
@@ -36,9 +35,9 @@
   #run{background:var(--green);color:#fff}
   button:disabled{opacity:.45;cursor:default}
   #msg:not(:empty){background:#fceae7;border:1px solid #f0c4bc;border-radius:10px;padding:12px 16px}
-  .stats{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:14px;margin-bottom:14px}
+  .stats{display:flex;gap:8px;overflow-x:auto;margin-bottom:14px;padding-bottom:2px}
   .stats .card{color:var(--muted)}
-  .stats b{display:block;font-size:26px;color:#13231f}
+  .stats b{display:block;font-size:18px;color:#13231f}
   .scroll{overflow:auto;max-height:min(460px,70vh);border-top:1px solid var(--line)}
   .scroll p{margin:0;padding:16px;color:var(--muted)}
   .scroll::-webkit-scrollbar{width:12px;height:12px}
@@ -50,14 +49,20 @@
   table{border-collapse:collapse;width:100%}
   th,td{border-bottom:1px solid var(--line);padding:9px 12px;text-align:left;white-space:nowrap}
   th{position:sticky;top:0;background:#f8faf9;color:var(--muted);font-size:12px}
-  .stats button{text-align:left;color:var(--muted);border:1px solid var(--line);font-weight:400}
+  .stats button{text-align:left;color:var(--muted);border:1px solid var(--line);font-weight:400;background:#fff;flex:1 1 0;min-width:84px;padding:7px 9px;font-size:12px;line-height:1.25;border-width:2px;box-shadow:none}
+  .stats [data-v="QuickBooks Only"]{margin-left:10px}
   .stats button.on{border:2px solid var(--green);background:#f1faf6}
+  tr.wmiss td,i.wmiss{background:#ffe8b3}
+  tr.qmiss td,i.qmiss{background:#e6dbfa}
+  tr.tax td,i.tax{background:#fbd5d0}
+  .legend{display:flex;flex-wrap:wrap;gap:6px 18px;padding:0 16px 10px;font-size:12px;color:var(--muted)}
+  .legend i{display:inline-block;width:12px;height:12px;margin-right:6px;border:1px solid #0002;vertical-align:-2px}
   #orders{background:#fff;border:1px solid var(--line);border-radius:12px;overflow:hidden;margin-bottom:14px}
   .bar{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;padding:12px 16px}
   h2#title{margin:0;font-size:16px}
   .num{text-align:right;font-variant-numeric:tabular-nums}
   td.off{color:#b3362b;font-weight:700}
-  @media(max-width:760px){aside{position:static;width:auto}nav{display:flex;flex-wrap:wrap}main{margin:0;padding:16px}}
+  @media(max-width:760px){aside{position:static;width:auto}nav{display:flex;flex-wrap:wrap}main{margin:0;padding:16px}.upload{min-width:0;flex-basis:100%}.controls label{flex:1 1 130px;min-width:0}.controls input{width:100%;min-width:0}.controls button{flex:1 1 130px}#search{width:100%}}
 </style>
 </head>
 <body>
@@ -91,6 +96,7 @@
     <h2 id="title"></h2>
     <input type="search" id="search" placeholder="Search order number">
   </div>
+  <div class="legend"><span><i class="wmiss"></i>Missing in QuickBooks</span><span><i class="qmiss"></i>Missing in WooCommerce</span><span><i class="tax"></i>Tax mismatch</span></div>
   <div class="scroll" id="topbar" hidden><div></div></div>
   <div class="scroll" id="table"></div>
 </section>
@@ -100,9 +106,9 @@
 <script>window.XLSX || document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"><\/script>')</script>
 <script>
 const $ = id => document.getElementById(id);
-const STATUSES = ['Cancelled', 'Completed', 'Refunded'];
+const STATUSES = ['Completed', 'Processing', 'On Hold', 'Cancelled', 'Refunded'];
 const ONLY = ['QuickBooks Only', 'WooCommerce Only'];
-let rows = [], only = {}, view = 'Completed', sort = ''; // sort: Diff column, 'desc' or 'asc'
+let rows = [], extra = [], only = {}, view = 'All', sort = ''; // sort: Diff column, 'desc' or 'asc'
 
 const norm = s => String(s ?? '').toLowerCase().replace(/[^a-z0-9#]/g, '');
 const money = v => { // returns cents
@@ -171,12 +177,16 @@ function dateTime(v, dayFirst) {
 
 const qbId = q => memoOrderId(q.memo) || (/refund|credit/i.test(q.type) ? memoOrderId(q.ref) : orderId(q.ref));
 
+const isBlank = v => String(v ?? '').trim() === '';
+// non-enumerable, so it stays out of the table values and the Excel download
+const noted = (notes, row) => Object.defineProperty(row, 'note', { value: notes.filter(Boolean) });
+
 // Same as VLOOKUP: each WooCommerce order takes the first QuickBooks row with its order number
 function lookup(woo, qb) {
-  const found = new Map();
+  const found = new Map(), blankQb = new Set();
   for (const q of qb) {
     const id = qbId(q);
-    if (id && !found.has(id)) found.set(id, money(q.tax));
+    if (id && !found.has(id)) { found.set(id, money(q.tax)); if (isBlank(q.tax)) blankQb.add(id); }
   }
   const dayFirst = woo.some(w => +(String(w.date).match(/^(\d\d?)[\/.-]/) || [])[1] > 12);
   const orders = new Map(); // line-item exports repeat an order, keep one
@@ -184,7 +194,7 @@ function lookup(woo, qb) {
     const id = orderId(w.ref);
     if (!id) continue;
     const tax = money(w.tax), qbTax = found.get(id);
-    orders.set(id, {
+    orders.set(id, noted([isBlank(w.tax) && 'WooCommerce tax blank (counted as 0)', blankQb.has(id) && 'QuickBooks tax blank (counted as 0)'], {
       'Order Number(Woo)': +id,
       'Order Number(Q)': found.has(id) ? +id : '',
       'Order Status': String(w.status).trim(),
@@ -192,7 +202,7 @@ function lookup(woo, qb) {
       'Order Total Tax Amount': tax / 100,
       'QB Tax': found.has(id) ? qbTax / 100 : '',
       Diff: found.has(id) ? (tax - qbTax) / 100 : ''
-    });
+    }));
   }
   return [...orders.values()].sort((a, b) => a['Order Number(Woo)'] - b['Order Number(Woo)']);
 }
@@ -200,27 +210,40 @@ function lookup(woo, qb) {
 function el(tag, text = '', cls = '') {
   return Object.assign(document.createElement(tag), { textContent: text, className: cls });
 }
-const withStatus = name => rows.filter(r => r['Order Status'].toLowerCase() === name.toLowerCase());
+const statusKey = s => String(s).toLowerCase().replace(/^wc-/, '').replace(/[^a-z]/g, '');
+const withStatus = name => rows.filter(r => statusKey(r['Order Status']) === statusKey(name));
+// every WooCommerce order, plus every QuickBooks record not already shown beside one
+const everything = () => [...rows, ...extra];
+const pick = name => name === 'All' ? everything() : withStatus(name);
+// every condition that applies to a row; Diff comes from whole cents, so no rounding errors
+const issues = r => [
+  r['Order Number(Woo)'] === '' ? (r['Order Status'] === 'QuickBooks Only' ? 'Missing in WooCommerce' : 'Not compared')
+    : r.Diff === '' ? 'Missing in QuickBooks' : r.Diff !== 0 ? 'Tax mismatch' : 'Matched',
+  r['Order Number(Woo)'] === '' && typeof r['Order Number(Q)'] !== 'number' && 'No order number',
+  ...(r.note || [])].filter(Boolean);
+const CLASS = { 'Missing in QuickBooks': 'wmiss', 'Missing in WooCommerce': 'qmiss', 'Tax mismatch': 'tax' };
 
 function draw() {
-  $('summary').replaceChildren(...[...STATUSES, ...ONLY].map(name => {
-    const b = el('button', name, `card${name === view ? ' on' : ''}`);
-    b.append(el('b', only[name] ? only[name].list.length : withStatus(name).length));
+  $('summary').replaceChildren(...['All', ...STATUSES, ...ONLY].map(name => {
+    const b = el('button', name === 'All' ? 'All Orders' : name, `card${name === view ? ' on' : ''}`);
+    b.dataset.v = name;
+    b.append(el('b', only[name] ? only[name].list.length : pick(name).length));
     b.onclick = () => { view = name; $('search').value = ''; draw(); };
     return b;
   }));
   const find = $('search').value.replace(/\D/g, ''); // from a status card it searches every status
-  let heads, list, first = 4; // first = first number column
+  let heads, list, picked, first = 4; // first = first number column
   if (only[view]) {
     const { head, list: found, id } = only[view];
     heads = head; first = Infinity;
     list = found.filter(r => !find || id(r).includes(find)).map(r => r.cells);
   } else {
-    const picked = find ? rows.filter(r => String(r['Order Number(Woo)']).includes(find)) : withStatus(view);
+    picked = find ? (view === 'All' ? everything() : rows).filter(r =>
+      [r['Order Number(Woo)'], r['Order Number(Q)']].some(n => String(n).includes(find))) : pick(view);
     heads = Object.keys(rows[0] || {});
-    list = picked.map(Object.values);
     // blank Diff (not found in QuickBooks) always stays at the bottom
-    if (sort) list.sort((a, b) => (a[6] === '') - (b[6] === '') || (sort === 'desc' ? b[6] - a[6] : a[6] - b[6]));
+    if (sort) picked = [...picked].sort((a, b) => (a.Diff === '') - (b.Diff === '') || (sort === 'desc' ? b.Diff - a.Diff : a.Diff - b.Diff));
+    list = picked.map(Object.values);
   }
   const t = el('table');
   $('title').textContent = `${find && !only[view] ? 'Search results' : view} (${list.length})`;
@@ -229,6 +252,10 @@ function draw() {
       const tr = t.insertRow();
       cells.forEach((c, i) => tr.append(el(n ? 'td' : 'th', n && i >= first && c !== '' ? c.toFixed(2) : c,
         (i >= first ? 'num' : '') + (n && i >= first + 2 && Math.abs(c) > 0.001 ? ' off' : ''))));
+      if (only[view]) { if (n) tr.className = view === 'QuickBooks Only' ? 'qmiss' : 'wmiss'; return; }
+      const found = n ? issues(picked[n - 1]) : [];
+      tr.append(el(n ? 'td' : 'th', n ? found.join('; ') : 'Reconciliation'));
+      if (n) tr.className = CLASS[found[0]] || '';
     });
     if (!only[view]) {
       const b = el('button', `Diff ${{ desc: '▼', asc: '▲' }[sort] || '↕'}`, 'sort');
@@ -277,8 +304,30 @@ $('run').onclick = async () => {
       'QuickBooks Only': unmatched(qb, qbId, q => String(q.type).trim(), new Set([...wooIds].filter(Boolean))),
       'WooCommerce Only': unmatched(woo, w => orderId(w.ref), w => orderId(w.ref), qbIds)
     };
+    // QuickBooks records for the "All" view: QuickBooks-only ones, and 2nd+ entries of a WooCommerce order
+    const seen = new Set(), shown = new Set(rows.map(r => String(r['Order Number(Woo)'])));
+    const repeats = qb.list.filter(q => {
+      const id = qbId(q);
+      if (!id) return false;
+      const again = seen.has(id);
+      seen.add(id);
+      return again && String(q.type).trim() && shown.has(String(+id));
+    });
+    const dateCol = qb.head.findIndex(h => /date/i.test(h));
+    const qbDayFirst = qb.list.some(q => +(String(q.cells[dateCol]).match(/^(\d\d?)[\/.-]/) || [])[1] > 12);
+    const asRow = (q, label) => noted([isBlank(q.tax) && 'QuickBooks tax blank (counted as 0)', label === 'Extra QuickBooks entry' && 'Extra QuickBooks entry'], {
+      'Order Number(Woo)': '',
+      'Order Number(Q)': qbId(q) ? +qbId(q) : String(q.ref ?? ''),
+      'Order Status': label,
+      'Order Date': toDate(q.cells[dateCol], qbDayFirst),
+      'Order Total Tax Amount': '',
+      'QB Tax': money(q.tax) / 100,
+      Diff: ''
+    });
+    extra = [...repeats.map(q => asRow(q, 'Extra QuickBooks entry')),
+      ...only['QuickBooks Only'].list.map(q => asRow(q, 'QuickBooks Only'))];
     if (!rows.length && ONLY.every(name => !only[name].list.length)) throw new Error('No orders match these filters.');
-    view = STATUSES.find(name => withStatus(name).length) || 'Completed';
+    view = 'All';
     $('search').value = ''; sort = '';
     draw();
     $('dl').disabled = !rows.length;
