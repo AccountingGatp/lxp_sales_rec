@@ -129,8 +129,9 @@
 <script>
 const $ = id => document.getElementById(id);
 const STATUSES = ['Completed', 'Processing', 'On Hold', 'Cancelled', 'Refunded'];
+const RECONCILIATION_VALUES = ['Tax mismatch', 'Matched', 'Missing in QuickBooks', 'Missing in WooCommerce'];
 const ONLY = ['QuickBooks Only', 'WooCommerce Only'];
-let rows = [], extra = [], only = {}, view = 'All', sort = '', issueFilter = '', orderStatusFilter = null, statusDraft = null, statusFilterAnchor = null; // sort: Diff column, 'desc' or 'asc'
+let rows = [], extra = [], only = {}, view = 'All', sort = '', issueFilter = '', orderStatusFilter = null, reconciliationFilter = null, statusDraft = null, statusFilterAnchor = null, statusFilterKind = 'status'; // sort: Diff column, 'desc' or 'asc'
 const statusFilterMenu = $('statusFilterMenu');
 
 const norm = s => String(s ?? '').toLowerCase().replace(/[^a-z0-9#]/g, '');
@@ -259,7 +260,7 @@ function closeStatusMenu() {
 }
 
 function renderStatusMenu() {
-  const statuses = availableStatuses();
+  const statuses = statusFilterKind === 'reconciliation' ? RECONCILIATION_VALUES : availableStatuses();
   const actions = el('div', '', 'status-filter-actions');
   const selectAll = el('label', '', 'status-filter-select-all');
   const selectAllCheckbox = document.createElement('input');
@@ -285,7 +286,7 @@ function renderStatusMenu() {
     const checkbox = document.createElement('input');
     checkbox.type = 'checkbox';
     checkbox.checked = statusDraft.has(status);
-    checkbox.id = `status-filter-${i}`;
+    checkbox.id = `${statusFilterKind}-filter-${i}`;
     checkbox.onchange = () => {
       if (checkbox.checked) statusDraft.add(status);
       else statusDraft.delete(status);
@@ -299,7 +300,9 @@ function renderStatusMenu() {
   const apply = el('button', 'Apply');
   apply.type = 'button';
   apply.onclick = () => {
-    orderStatusFilter = statuses.every(status => statusDraft.has(status)) ? null : new Set(statusDraft);
+    const filter = statuses.every(status => statusDraft.has(status)) ? null : new Set(statusDraft);
+    if (statusFilterKind === 'reconciliation') reconciliationFilter = filter;
+    else orderStatusFilter = filter;
     closeStatusMenu();
     draw();
   };
@@ -311,8 +314,10 @@ function toggleStatusMenu(button) {
   if (!statusFilterMenu.hidden && statusFilterAnchor === button) { closeStatusMenu(); return; }
   closeStatusMenu();
   statusFilterAnchor = button;
-  const statuses = availableStatuses();
-  statusDraft = orderStatusFilter === null ? new Set(statuses) : new Set(orderStatusFilter);
+  const statuses = statusFilterKind === 'reconciliation' ? RECONCILIATION_VALUES : availableStatuses();
+  const selectedFilter = statusFilterKind === 'reconciliation' ? reconciliationFilter : orderStatusFilter;
+  statusDraft = selectedFilter === null ? new Set(statuses) : new Set(selectedFilter);
+  statusFilterMenu.setAttribute('aria-label', statusFilterKind === 'reconciliation' ? 'Filter by Reconciliation' : 'Filter by Order Status');
   renderStatusMenu();
   statusFilterMenu.hidden = false;
   button.setAttribute('aria-expanded', 'true');
@@ -322,6 +327,24 @@ function toggleStatusMenu(button) {
     ? Math.max(8, rect.top - menu.height) : rect.bottom;
   statusFilterMenu.style.left = `${left}px`;
   statusFilterMenu.style.top = `${top}px`;
+}
+
+function filterToggle(label, kind, active) {
+  const button = el('button', '', 'status-filter-toggle');
+  button.type = 'button';
+  button.setAttribute('aria-label', `Filter ${label}`);
+  button.setAttribute('aria-haspopup', 'dialog');
+  button.setAttribute('aria-expanded', 'false');
+  button.setAttribute('aria-pressed', String(active));
+  const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  icon.setAttribute('viewBox', '0 0 16 16');
+  icon.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  path.setAttribute('d', 'M2 3h12l-4.5 5.2v4.1l-3 1.7V8.2z');
+  icon.append(path);
+  button.append(icon);
+  button.onclick = () => { statusFilterKind = kind; toggleStatusMenu(button); };
+  return button;
 }
 
 document.addEventListener('click', event => {
@@ -344,7 +367,7 @@ function draw() {
     const b = el('button', name === 'All' ? 'All Orders' : name, `card${name === view ? ' on' : ''}`);
     b.dataset.v = name;
     b.append(el('b', only[name] ? only[name].list.length : pick(name).length));
-    b.onclick = () => { view = name; if (name !== 'All') { issueFilter = ''; orderStatusFilter = null; } $('search').value = ''; draw(); };
+    b.onclick = () => { view = name; if (name !== 'All') { issueFilter = ''; orderStatusFilter = null; reconciliationFilter = null; } $('search').value = ''; draw(); };
     return b;
   }));
   const find = $('search').value.replace(/\D/g, ''); // from a status card it searches every status
@@ -356,7 +379,8 @@ function draw() {
   } else {
     picked = find ? (view === 'All' ? everything() : rows).filter(r =>
       [r['Order Number(Woo)'], r['Order Number(Q)']].some(n => String(n).includes(find))) : pick(view);
-    if (view === 'All' && issueFilter) picked = picked.filter(r => issues(r).includes(issueFilter));
+    if (issueFilter) picked = picked.filter(r => issues(r).includes(issueFilter));
+    if (view === 'All' && reconciliationFilter) picked = picked.filter(r => reconciliationFilter.has(issues(r)[0]));
     if (view === 'All' && orderStatusFilter) {
       const selectedStatuses = new Set([...orderStatusFilter].map(statusKey));
       picked = picked.filter(r => selectedStatuses.has(statusKey(r['Order Status'])));
@@ -369,7 +393,7 @@ function draw() {
   const t = el('table');
   const title = view === 'All' && issueFilter ? issueFilter : find && !only[view] ? 'Search results' : view;
   $('title').textContent = `${title} (${list.length})`;
-  if (list.length || (view === 'All' && orderStatusFilter !== null)) {
+  if (list.length || (view === 'All' && (orderStatusFilter !== null || reconciliationFilter !== null))) {
     [heads, ...list].forEach((cells, n) => {
       const tr = t.insertRow();
       cells.forEach((c, i) => {
@@ -378,28 +402,20 @@ function draw() {
         if (!n && view === 'All' && i === 2) {
           const heading = el('span', '', 'status-heading');
           const label = el('span', c);
-          const button = el('button', '', 'status-filter-toggle');
-          button.type = 'button';
-          button.setAttribute('aria-label', 'Filter Order Status');
-          button.setAttribute('aria-haspopup', 'dialog');
-          button.setAttribute('aria-expanded', 'false');
-          button.setAttribute('aria-pressed', String(orderStatusFilter !== null));
-          const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-          icon.setAttribute('viewBox', '0 0 16 16');
-          icon.setAttribute('aria-hidden', 'true');
-          const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-          path.setAttribute('d', 'M2 3h12l-4.5 5.2v4.1l-3 1.7V8.2z');
-          icon.append(path);
-          button.append(icon);
-          button.onclick = () => toggleStatusMenu(button);
-          heading.append(label, button);
+          heading.append(label, filterToggle('Order Status', 'status', orderStatusFilter !== null));
           cell.replaceChildren(heading);
         }
         tr.append(cell);
       });
       if (only[view]) { if (n) tr.className = view === 'QuickBooks Only' ? 'qmiss' : 'wmiss'; return; }
       const found = n ? issues(picked[n - 1]) : [];
-      tr.append(el(n ? 'td' : 'th', n ? found.join('; ') : 'Reconciliation'));
+      const reconciliation = el(n ? 'td' : 'th', n ? found.join('; ') : 'Reconciliation');
+      if (!n && view === 'All') {
+        const heading = el('span', '', 'status-heading');
+        heading.append(el('span', 'Reconciliation'), filterToggle('Reconciliation', 'reconciliation', reconciliationFilter !== null));
+        reconciliation.replaceChildren(heading);
+      }
+      tr.append(reconciliation);
       if (n) tr.className = CLASS[found[0]] || '';
     });
     if (!only[view]) {
@@ -409,7 +425,7 @@ function draw() {
       t.rows[0].cells[6].replaceChildren(b);
     }
   }
-  $('table').replaceChildren(...(list.length ? [t] : view === 'All' && orderStatusFilter !== null
+  $('table').replaceChildren(...(list.length ? [t] : view === 'All' && (orderStatusFilter !== null || reconciliationFilter !== null)
     ? [t, el('p', 'No transactions')] : [el('p', 'No transactions')]));
   $('table').scrollLeft = 0;
   requestAnimationFrame(topScroll); // measure once the table is visible
@@ -474,7 +490,7 @@ $('run').onclick = async () => {
       ...only['QuickBooks Only'].list.map(q => asRow(q, 'QuickBooks Only'))];
     if (!rows.length && ONLY.every(name => !only[name].list.length)) throw new Error('No orders match these filters.');
     view = 'All';
-    $('search').value = ''; sort = ''; issueFilter = ''; orderStatusFilter = null;
+    $('search').value = ''; sort = ''; issueFilter = ''; orderStatusFilter = null; reconciliationFilter = null;
     draw();
     $('dl').disabled = !rows.length;
     document.body.classList.add('done');
@@ -486,7 +502,6 @@ $('run').onclick = async () => {
 $('search').oninput = draw;
 document.querySelectorAll('.legend-filter').forEach(b => b.onclick = () => {
   issueFilter = issueFilter === b.dataset.filter ? '' : b.dataset.filter;
-  view = 'All';
   draw();
 });
 
@@ -509,10 +524,15 @@ document.querySelectorAll('.legend-filter').forEach(b => b.onclick = () => {
 ['woo', 'qb', 'ref', 'from', 'to'].forEach(id => $(id).oninput = () => $('dl').disabled = true);
 
 $('dl').onclick = () => {
-  const wb = XLSX.utils.book_new(), ws = XLSX.utils.json_to_sheet(rows);
-  ws['!cols'] = Object.keys(rows[0]).map(() => ({ wch: 22 }));
-  ws['!autofilter'] = { ref: `A1:G${rows.length + 1}` };
-  XLSX.utils.book_append_sheet(wb, ws, 'Reconciliation');
+  const wb = XLSX.utils.book_new(), headers = Object.keys(rows[0]);
+  const addSheet = (name, data) => {
+    const ws = XLSX.utils.json_to_sheet(data, { header: headers });
+    ws['!cols'] = headers.map(() => ({ wch: 22 }));
+    ws['!autofilter'] = { ref: `A1:G${data.length + 1}` };
+    XLSX.utils.book_append_sheet(wb, ws, name);
+  };
+  addSheet('All Orders', everything());
+  STATUSES.forEach(status => addSheet(status, withStatus(status)));
   XLSX.writeFile(wb, 'LXP_Reconciliation.xlsx');
 };
 </script>
